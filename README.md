@@ -1,5 +1,7 @@
 # Hybrid Search Engine
 
+![CI](https://github.com/HarshitJoshi-KGP/hybrid-search-engine/actions/workflows/ci.yml/badge.svg)
+
 A search engine built from the ground up and evaluated honestly: a **from-scratch inverted index with BM25**, **FAISS dense retrieval**, **hybrid fusion (RRF and weighted)**, **cross-encoder reranking**, and **typo-tolerant autocomplete**, served through FastAPI with a query cache, Prometheus metrics, and a Streamlit comparison UI.
 
 The point of the project is the evaluation: every component is measured against the others on a standard IR benchmark (BEIR SciFact) with nDCG@10, Recall@k, MRR@10, latency percentiles and index size.
