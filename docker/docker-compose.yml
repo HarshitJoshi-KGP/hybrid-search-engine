@@ -1,0 +1,27 @@
+services:
+  search:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      args:
+        # set EXTRAS=benchmark to be able to use SEARCH_DATASET=scifact / nfcorpus
+        EXTRAS: ${EXTRAS:-}
+    ports:
+      - "8000:8000"
+    environment:
+      # toy (default) | scifact | nfcorpus  -- scifact/nfcorpus download the BEIR dataset on first start
+      SEARCH_DATASET: ${SEARCH_DATASET:-toy}
+      # 1 = BM25 only (no model download); 0 = load embedding model + cross-encoder
+      DISABLE_MODELS: ${DISABLE_MODELS:-0}
+      DENSE_INDEX_TYPE: ${DENSE_INDEX_TYPE:-flat}
+    volumes:
+      - hf_cache:/root/.cache
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+
+volumes:
+  hf_cache:
