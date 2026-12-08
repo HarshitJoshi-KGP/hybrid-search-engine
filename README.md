@@ -91,25 +91,63 @@ pip install -e ".[benchmark]"
 python -m src.eval.run_benchmark --dataset scifact --rerank --index-types flat,hnsw,ivfpq
 ```
 
-This writes `benchmark_results.md` containing the main results table, index size and build time, ANN overlap vs the exact index, the k1/b grid, stemming/stopword ablation, RRF-k and alpha sweeps, and error analysis.
+This writes `benchmark_results.md` (the full report from the run below is committed as [`docs/benchmark_scifact.md`](docs/benchmark_scifact.md)) containing the main results table, index size and build time, ANN overlap vs the exact index, the k1/b grid, stemming/stopword ablation, RRF-k and alpha sweeps, and error analysis.
 
 ### Results on BEIR SciFact
 
-| System | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | p50 ms | p95 ms | Index bytes |
-|---|---|---|---|---|---|---|---|
-| BM25 (this repo) | - | - | - | - | - | - | - |
-| BM25 (rank_bm25 library) | - | - | - | - | - | - | - |
-| Dense (flat) | - | - | - | - | - | - | - |
-| Dense (HNSW) | - | - | - | - | - | - | - |
-| Hybrid (RRF) | - | - | - | - | - | - | - |
-| Hybrid (weighted) | - | - | - | - | - | - | - |
-| Hybrid RRF + cross-encoder | - | - | - | - | - | - | - |
+5,183 documents, 300 queries, CPU only. Latency is per query (dense includes query encoding).
 
-> Fill this table from `benchmark_results.md` after your SciFact run, then delete this note.
+| System | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | p50 ms | p95 ms | Index size |
+|---|---|---|---|---|---|---|---|
+| BM25 (this repo) | 0.6792 | 0.7941 | 0.8892 | 0.6484 | 1.7 | 4.3 | 1.5 MB (compressed) |
+| BM25 (`rank_bm25` library) | 0.6809 | 0.7964 | 0.8859 | 0.6498 | 12.3 | 24.1 | - |
+| Dense, flat (MiniLM-L6) | 0.6451 | 0.7833 | 0.9250 | 0.6047 | 9.2 | 11.6 | 8.0 MB |
+| Dense, HNSW | 0.6451 | 0.7833 | 0.9267 | 0.6047 | 8.7 | 10.8 | 9.4 MB |
+| Dense, IVF-PQ | 0.5007 | 0.6324 | 0.8160 | 0.4696 | 8.2 | 10.7 | 0.67 MB |
+| Hybrid, RRF (k=60) | 0.6997 | 0.8162 | 0.9510 | 0.6691 | 11.0 | 14.8 | - |
+| **Hybrid, weighted (alpha=0.5)** | **0.7176** | **0.8343** | **0.9517** | **0.6855** | 11.0 | 14.8 | - |
+| Hybrid RRF + cross-encoder (top 50) | 0.6918 | 0.8206 | 0.9353 | 0.6602 | 2268 | 2674 | - |
+
+Supporting measurements:
+
+| Measurement | Result |
+|---|---|
+| BM25 postings, vbyte + delta compressed | 1.52 MB vs 4.41 MB raw (34%), built in 1.9 s |
+| HNSW overlap@10 with the exact index | 0.996 |
+| IVF-PQ overlap@10 with the exact index | 0.507 (12x smaller than flat) |
+| Stemming (Porter), BM25 nDCG@10 | 0.6792 to 0.6987 |
+| BM25 k1 / b grid (12 settings) | nDCG@10 between 0.6695 and 0.6799; defaults (1.2, 0.75) are within 0.001 of the best |
+| RRF k sweep (10, 30, 60, 100) | 0.7183, 0.7066, 0.6997, 0.6974 |
+| Weighted fusion alpha sweep (0, 0.25, 0.5, 0.75, 1) | 0.6451, 0.6928, 0.7176, 0.7125, 0.6792 |
+
+The sweeps and ablations were run on the test queries and are reported as sensitivity analysis. Defaults (k1=1.2, b=0.75, RRF k=60, alpha=0.5) were fixed in advance and not tuned on them.
 
 ### Findings
 
-> Write 3-5 sentences from your own results: where BM25 beats dense and why, what hybrid adds, what the reranker costs in latency, and how much accuracy HNSW/IVF-PQ gives up for speed.
+- **The from-scratch BM25 is correct and faster.** It matches the `rank_bm25` library to within 0.002 nDCG@10 while answering queries about 7x faster (1.7 ms vs 12.3 ms p50), because it only touches the postings of the query terms instead of scoring every document.
+- **Lexical and dense retrieval fail on different queries, so hybrid wins.** Dense has the better Recall@100 (0.925 vs 0.889) but lower nDCG@10 than BM25. Fusing them gives 0.7176 nDCG@10 with weighted fusion, +3.8 points over BM25 and +7.3 over dense, and the best recall at every cutoff. Weighted fusion beat RRF here (0.7176 vs 0.6997 at default settings).
+- **The cross-encoder reranker did not help on this dataset.** It scored 0.6918 nDCG@10 (below both hybrid variants), nudged Recall@10 up slightly (0.8162 to 0.8206), and cost about 2.3 s per query on CPU, roughly 200x the hybrid retrieval latency. A likely reason is a domain mismatch: the model is trained on MS MARCO web queries while SciFact queries are scientific claims matched to abstracts. This was not tested further, so treat it as a hypothesis, and the result may differ on other corpora.
+- **ANN trade-offs at this scale.** HNSW returned the same top-10 as exact search 99.6% of the time (identical nDCG) but gave no latency or size advantage on 5k documents, where query encoding dominates. IVF-PQ shrank the index 12x but halved top-10 agreement with the exact index (0.507). FAISS warned that the 5,183 vectors are fewer than the recommended number for 256 centroids, so IVF-PQ is undertrained here and its numbers are a pessimistic estimate; it would behave better on a larger corpus.
+- **Preprocessing matters as much as the model.** Porter stemming alone lifted BM25 nDCG@10 by 2 points (0.6792 to 0.6987), while k1/b tuning moved it by less than 1 point. Stemming is available as an option but is off in the benchmark and API defaults.
+- **Compression works.** Delta plus variable-byte encoding cut the postings to 34% of the raw size on real data.
+
+### Error analysis (examples)
+
+BM25 wins on queries built around rare exact tokens, such as gene and drug names, where the right abstract repeats the term verbatim:
+
+| Query | BM25 MRR | Dense MRR |
+|---|---|---|
+| Activation of PPM1D suppresses p53 function. | 1.00 | 0.00 |
+| CCL19 is absent within dLNs. | 1.00 | 0.00 |
+| Ivermectin is used to treat onchocerciasis. | 1.00 | 0.00 |
+
+Dense wins when the relevant abstract uses different wording from the claim, so word overlap is low:
+
+| Query | BM25 MRR | Dense MRR |
+|---|---|---|
+| The myocardial lineage develops from cardiac progenitors of mesodermal origin. | 0.00 | 1.00 |
+| High dietary calcium intakes are unnecessary for prevention of secondary hyperparathyroidism in subjects with 25(OH)D levels above 75 nmol/liter. | 0.00 | 1.00 |
+| aPKCz causes tumour enhancement by affecting glutamine metabolism. | 0.00 | 1.00 |
 
 ## Repository layout
 
